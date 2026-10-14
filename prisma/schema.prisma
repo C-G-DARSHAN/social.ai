@@ -1,0 +1,357 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id             String            @id @default(uuid())
+  email          String            @unique
+  name           String
+  passwordHash   String?
+  avatarUrl      String?
+  role           String            @default("USER") // USER, ADMIN
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  memberships    WorkspaceMember[]
+  posts          Post[]
+  notifications  Notification[]
+  activityLogs   ActivityLog[]
+  accounts       Account[]
+  sessions       Session[]
+}
+
+model Account {
+  id                String  @id @default(uuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+  user              User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(uuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Workspace {
+  id                 String              @id @default(uuid())
+  name               String
+  slug               String              @unique
+  logoUrl            String?
+  timezone           String              @default("Asia/Kolkata")
+  currency           String              @default("INR")
+  requireApproval    Boolean             @default(false)
+  preferredDays      String              @default("MON,TUE,WED,THU,FRI,SAT,SUN") // Comma-separated
+  preferredTimeSlots String              @default("09:00,13:00,18:00,21:00") // Comma-separated
+  maxPostsPerDay     Int                 @default(5)
+  queuePaused        Boolean             @default(false)
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  members            WorkspaceMember[]
+  businessProfile    BusinessProfile?
+  brandKit           BrandKit?
+  socialAccounts     SocialAccount[]
+  posts              Post[]
+  mediaAssets        MediaAsset[]
+  templates          ContentTemplate[]
+  analyticsSnapshots AnalyticsSnapshot[]
+  notifications      Notification[]
+  activityLogs       ActivityLog[]
+  usageRecords       UsageRecord[]
+}
+
+model WorkspaceMember {
+  id          String    @id @default(uuid())
+  workspaceId String
+  userId      String
+  role        String    @default("OWNER") // OWNER, ADMIN, EDITOR, VIEWER
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId])
+}
+
+model BusinessProfile {
+  id                  String    @id @default(uuid())
+  workspaceId         String    @unique
+  businessName        String
+  industry            String
+  website             String?
+  description         String
+  targetAudience      String
+  location            String
+  timezone            String    @default("Asia/Kolkata")
+  preferredLanguage   String    @default("English")
+  marketingObjectives String // Stored as comma-separated or JSON
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+  workspace           Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+model BrandKit {
+  id                 String    @id @default(uuid())
+  workspaceId        String    @unique
+  logoUrl            String?
+  brandColors        String    @default("#6366F1,#10B981,#F59E0B,#EC4899") // Comma-separated hexes
+  brandTone          String    @default("Friendly, energetic, modern")
+  writingStyle       String    @default("Engaging, conversational, value-driven")
+  preferredHashtags  String    @default("#SocialAI, #DigitalGrowth")
+  prohibitedPhrases  String    @default("cheap, guaranteed overnight results")
+  ctaStyle           String    @default("Direct and inspiring with a clear action step")
+  audiencePersonas   String?   // JSON representation of personas
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  workspace          Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+model SocialAccount {
+  id              String                   @id @default(uuid())
+  workspaceId     String
+  platform        String                   // INSTAGRAM, FACEBOOK, LINKEDIN, X, PINTEREST, YOUTUBE
+  accountHandle   String
+  accountName     String
+  avatarUrl       String?
+  externalId      String?
+  followerCount   Int                      @default(0)
+  status          String                   @default("CONNECTED") // CONNECTED, DISCONNECTED, EXPIRED, DEMO
+  permissions     String                   @default("read,write,publish,analytics")
+  isDemo          Boolean                  @default(false)
+  lastSyncedAt    DateTime?
+  createdAt       DateTime                 @default(now())
+  updatedAt       DateTime                 @updatedAt
+  workspace       Workspace                @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  credential      SocialAccountCredential?
+  variants        PostVariant[]
+
+  @@unique([workspaceId, platform, accountHandle])
+}
+
+model SocialAccountCredential {
+  id              String        @id @default(uuid())
+  socialAccountId String        @unique
+  accessToken     String
+  refreshToken    String?
+  tokenExpiresAt  DateTime?
+  scope           String?
+  encrypted       Boolean       @default(false)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  socialAccount   SocialAccount @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+}
+
+model Post {
+  id               String              @id @default(uuid())
+  workspaceId      String
+  createdById      String
+  title            String?
+  content          String
+  status           String              @default("DRAFT") // DRAFT, PENDING_APPROVAL, APPROVED, SCHEDULED, PUBLISHED, FAILED, CANCELLED
+  scheduledAt      DateTime?
+  publishedAt      DateTime?
+  targetPlatforms  String              // Comma-separated (e.g. "INSTAGRAM,FACEBOOK,LINKEDIN,X")
+  requiresApproval Boolean             @default(false)
+  approvedAt       DateTime?
+  approvedBy       String?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  workspace        Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdBy        User                @relation(fields: [createdById], references: [id])
+  variants         PostVariant[]
+  media            PostMedia[]
+  scheduledJobs    ScheduledJob[]
+  attempts         PublishingAttempt[]
+
+  @@index([workspaceId, status])
+  @@index([scheduledAt])
+}
+
+model PostVariant {
+  id               String         @id @default(uuid())
+  postId           String
+  platform         String         // INSTAGRAM, FACEBOOK, LINKEDIN, X, PINTEREST, YOUTUBE
+  socialAccountId  String?
+  caption          String
+  hashtags         String?
+  mediaUrls        String?        // Comma-separated or JSON array of image/video URLs
+  validationStatus String         @default("VALID") // VALID, WARNING, INVALID
+  validationIssues String?
+  externalPostId   String?
+  status           String         @default("DRAFT") // DRAFT, SCHEDULED, PUBLISHED, FAILED
+  publishedAt      DateTime?
+  errorMessage     String?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+  post             Post           @relation(fields: [postId], references: [id], onDelete: Cascade)
+  socialAccount    SocialAccount? @relation(fields: [socialAccountId], references: [id], onDelete: SetNull)
+
+  @@index([postId, platform])
+}
+
+model PostMedia {
+  id           String     @id @default(uuid())
+  postId       String
+  mediaAssetId String
+  position     Int        @default(0)
+  post         Post       @relation(fields: [postId], references: [id], onDelete: Cascade)
+  mediaAsset   MediaAsset @relation(fields: [mediaAssetId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, mediaAssetId])
+}
+
+model ScheduledJob {
+  id           String    @id @default(uuid())
+  postId       String
+  jobType      String    @default("PUBLISH_POST")
+  runAt        DateTime
+  status       String    @default("QUEUED") // QUEUED, PROCESSING, COMPLETED, FAILED, RETRYING, CANCELLED
+  attemptCount Int       @default(0)
+  maxRetries   Int       @default(3)
+  lastError    String?
+  lockedAt     DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  post         Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@index([status, runAt])
+}
+
+model PublishingAttempt {
+  id             String   @id @default(uuid())
+  postId         String
+  platform       String
+  status         String   // SUCCESS, FAILED, SIMULATED
+  requestPayload String?
+  responsePayload String?
+  externalId     String?
+  errorMessage   String?
+  latencyMs      Int      @default(0)
+  isSimulated    Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  post           Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@index([postId, status])
+}
+
+model MediaAsset {
+  id           String      @id @default(uuid())
+  workspaceId  String
+  filename     String
+  originalName String
+  mimeType     String
+  sizeBytes    Int
+  width        Int?
+  height       Int?
+  storageUrl   String
+  storageKey   String?
+  tags         String?
+  usageCount   Int         @default(0)
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+  workspace    Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  postMedia    PostMedia[]
+
+  @@index([workspaceId, mimeType])
+}
+
+model ContentTemplate {
+  id              String    @id @default(uuid())
+  workspaceId     String?   // null for system templates
+  title           String
+  description     String
+  category        String    // Promotion, Educational, Announcement, Engagement, Event, BehindTheScenes
+  targetPlatform  String    @default("ALL") // ALL, INSTAGRAM, LINKEDIN, X, FACEBOOK
+  captionTemplate String
+  sampleHashtags  String
+  imagePrompt     String?
+  isSystem        Boolean   @default(false)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  workspace       Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([category])
+}
+
+model AnalyticsSnapshot {
+  id            String    @id @default(uuid())
+  workspaceId   String
+  date          DateTime
+  platform      String    // ALL, INSTAGRAM, FACEBOOK, LINKEDIN, X, PINTEREST, YOUTUBE
+  impressions   Int       @default(0)
+  reach         Int       @default(0)
+  engagements   Int       @default(0)
+  likes         Int       @default(0)
+  comments      Int       @default(0)
+  shares        Int       @default(0)
+  clicks        Int       @default(0)
+  followerCount Int       @default(0)
+  isDemo        Boolean   @default(true)
+  createdAt     DateTime  @default(now())
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, date, platform])
+  @@index([workspaceId, date])
+}
+
+model Notification {
+  id          String    @id @default(uuid())
+  workspaceId String
+  userId      String?
+  type        String    // PUBLISH_SUCCESS, PUBLISH_FAILED, UPCOMING_SCHEDULE, APPROVAL_REQUIRED, ACCOUNT_EXPIRED, SYSTEM
+  title       String
+  message     String
+  link        String?
+  read        Boolean   @default(false)
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, read])
+}
+
+model ActivityLog {
+  id          String    @id @default(uuid())
+  workspaceId String
+  userId      String?
+  action      String    // POST_CREATED, POST_SCHEDULED, POST_PUBLISHED, ACCOUNT_CONNECTED, BRAND_KIT_UPDATED
+  objectType  String    // Post, SocialAccount, BrandKit, Template
+  objectId    String?
+  description String
+  metadata    String?   // JSON details
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, createdAt])
+}
+
+model UsageRecord {
+  id                   String    @id @default(uuid())
+  workspaceId          String
+  month                String    // Format YYYY-MM
+  aiTextGenerations    Int       @default(0)
+  aiImageGenerations   Int       @default(0)
+  publishedPostsCount  Int       @default(0)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+  workspace            Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, month])
+}
