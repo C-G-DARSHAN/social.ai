@@ -372,10 +372,10 @@ export default function PostComposerPage() {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <div className="w-7 h-7 rounded-full bg-indigo-600 flex items-center justify-center font-bold text-[10px] text-white">
-                  BH
+                  YB
                 </div>
                 <div>
-                  <div className="font-bold text-foreground">Brew Haven Cafe</div>
+                  <div className="font-bold text-foreground">Your Brand</div>
                   <div className="text-[10px] text-muted-foreground">
                     @{activePreviewPlatform.toLowerCase()} • Just now
                   </div>
