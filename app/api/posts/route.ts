@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { getCurrentUser, getCurrentWorkspace } from "@/lib/auth/session";
 import { schedulePostJob, calculateNextAvailableSlot } from "@/lib/scheduling/queue";
-import { publishToPlatform } from "@/lib/publishing";
+import { publishToPlatform, validatePublishRequest } from "@/lib/publishing";
 
 export async function GET(request: Request) {
   try {
@@ -15,6 +15,7 @@ export async function GET(request: Request) {
     const status = searchParams.get("status");
     const platform = searchParams.get("platform");
     const search = searchParams.get("search");
+    const mode = searchParams.get("mode"); // DEMO | LIVE | null (ALL)
 
     const where: any = {
       workspaceId: workspace.id,
@@ -22,6 +23,11 @@ export async function GET(request: Request) {
 
     if (status && status !== "ALL") {
       where.status = status.toUpperCase();
+    }
+
+    // Filter by mode when explicitly requested (omit to return all)
+    if (mode && mode.toUpperCase() !== "ALL") {
+      where.mode = mode.toUpperCase();
     }
 
     if (search) {
@@ -54,11 +60,14 @@ export async function GET(request: Request) {
     });
 
     // If platform filter is set, filter posts whose variants match
-    const filtered = platform && platform !== "ALL"
-      ? posts.filter((p) =>
-          p.variants.some((v) => v.platform.toUpperCase() === platform.toUpperCase())
-        )
-      : posts;
+    const filtered =
+      platform && platform !== "ALL"
+        ? posts.filter((p) =>
+            p.variants.some(
+              (v) => v.platform.toUpperCase() === platform.toUpperCase()
+            )
+          )
+        : posts;
 
     return NextResponse.json({ posts: filtered });
   } catch (err: any) {
@@ -85,6 +94,7 @@ export async function POST(request: Request) {
       platforms = ["INSTAGRAM"],
       variants = [],
       mediaIds = [],
+      mediaUrls = [],
       action = "DRAFT", // "DRAFT" | "SCHEDULE" | "QUEUE" | "PUBLISH_NOW"
       scheduledAt,
       requiresApproval = false,
@@ -93,6 +103,41 @@ export async function POST(request: Request) {
     if (!content) {
       return NextResponse.json({ error: "Content is required" }, { status: 400 });
     }
+
+    // Resolve mediaUrls to MediaAssets if direct URLs were passed
+    const resolvedMediaIds: string[] = [...mediaIds];
+    if (resolvedMediaIds.length === 0 && Array.isArray(mediaUrls) && mediaUrls.length > 0) {
+      for (let i = 0; i < mediaUrls.length; i++) {
+        const url = mediaUrls[i];
+        if (!url || typeof url !== "string") continue;
+
+        let asset = await prisma.mediaAsset.findFirst({
+          where: { workspaceId: workspace.id, storageUrl: url },
+        });
+
+        if (!asset) {
+          const filename =
+            url.split("/").pop()?.split("?")[0] || `upload-${Date.now()}-${i}.jpg`;
+          asset = await prisma.mediaAsset.create({
+            data: {
+              workspaceId: workspace.id,
+              filename,
+              originalName: filename,
+              mimeType: "image/jpeg",
+              sizeBytes: 1024 * 1024,
+              storageUrl: url,
+              tags: "composer-attachment",
+              isDemo: false,
+            },
+          });
+        }
+        resolvedMediaIds.push(asset.id);
+      }
+    }
+
+    // Derive post mode from workspace demoMode flag (defaults to demo-safe)
+    const isDemoWorkspace = workspace.demoMode ?? true;
+    const postMode = isDemoWorkspace ? "DEMO" : "LIVE";
 
     let finalStatus = "DRAFT";
     let targetScheduledAt: Date | null = null;
@@ -130,8 +175,10 @@ export async function POST(request: Request) {
         targetPlatforms: platforms.join(","),
         requiresApproval,
         scheduledAt: targetScheduledAt,
+        isDemo: isDemoWorkspace,
+        mode: postMode,
         media: {
-          create: mediaIds.map((id: string, index: number) => ({
+          create: resolvedMediaIds.map((id: string, index: number) => ({
             mediaAssetId: id,
             position: index,
           })),
@@ -150,7 +197,13 @@ export async function POST(request: Request) {
 
       const caption = customVariant?.caption || content;
       const hashtags = customVariant?.hashtags || null;
-      const mediaUrls = post.media.map((m) => m.mediaAsset.storageUrl).join(",");
+      const variantMediaUrls =
+        customVariant?.mediaUrls ||
+        (post.media.length > 0
+          ? post.media.map((m) => m.mediaAsset.storageUrl).join(",")
+          : Array.isArray(mediaUrls)
+          ? mediaUrls.join(",")
+          : "");
 
       // Find matching social account if available
       const matchingAccount = workspace.socialAccounts?.find(
@@ -164,15 +217,19 @@ export async function POST(request: Request) {
           socialAccountId: matchingAccount?.id || null,
           caption,
           hashtags,
-          mediaUrls,
+          mediaUrls: variantMediaUrls,
           status: finalStatus === "PUBLISHING" ? "DRAFT" : finalStatus,
+          isDemo: isDemoWorkspace,
         },
       });
     }
 
     // If scheduling or queueing, create background job
-    if (targetScheduledAt && (finalStatus === "SCHEDULED" || finalStatus === "PENDING_APPROVAL")) {
-      await schedulePostJob(post.id, targetScheduledAt);
+    if (
+      targetScheduledAt &&
+      (finalStatus === "SCHEDULED" || finalStatus === "PENDING_APPROVAL")
+    ) {
+      await schedulePostJob(post.id, targetScheduledAt, postMode);
     }
 
     // If Publish Now was clicked, execute publishing immediately
@@ -192,15 +249,71 @@ export async function POST(request: Request) {
         const mediaUrls = refreshedPost.media.map((m) => m.mediaAsset.storageUrl);
 
         for (const variant of refreshedPost.variants) {
-          const account = refreshedPost.workspace.socialAccounts.find(
+          let account: any = refreshedPost.workspace.socialAccounts.find(
             (a) => a.platform.toUpperCase() === variant.platform.toUpperCase()
-          ) || {
-            id: "demo-account",
-            accountHandle: `${workspace.slug}_${variant.platform.toLowerCase()}`,
-            isDemo: true,
-            status: "CONNECTED",
-            credential: null,
-          };
+          );
+
+          if (!account) {
+            account = {
+              id: "demo-account",
+              workspaceId: workspace.id,
+              platform: variant.platform,
+              accountHandle: `${workspace.slug}_${variant.platform.toLowerCase()}`,
+              isDemo:
+                variant.platform.toUpperCase() !== "TELEGRAM" &&
+                !(
+                  variant.platform.toUpperCase() === "INSTAGRAM" &&
+                  process.env.INSTAGRAM_ACCESS_TOKEN
+                ),
+              status: "CONNECTED",
+              credential:
+                variant.platform.toUpperCase() === "INSTAGRAM" &&
+                process.env.INSTAGRAM_ACCESS_TOKEN
+                  ? { accessToken: process.env.INSTAGRAM_ACCESS_TOKEN }
+                  : null,
+            };
+          } else if (
+            variant.platform.toUpperCase() === "INSTAGRAM" &&
+            process.env.INSTAGRAM_ACCESS_TOKEN &&
+            !account.credential?.accessToken
+          ) {
+            account = {
+              ...account,
+              isDemo: false,
+              credential: { accessToken: process.env.INSTAGRAM_ACCESS_TOKEN },
+            };
+          }
+
+          const validation = await validatePublishRequest({
+            workspaceId: workspace.id,
+            post: refreshedPost,
+            variant,
+            account,
+            isPublishNow: true,
+            isLiveExecution: postMode === "LIVE",
+          });
+
+          if (!validation.isValid) {
+            allSucceeded = false;
+            await prisma.publishingAttempt.create({
+              data: {
+                postId: post.id,
+                platform: variant.platform,
+                status: "FAILED",
+                errorMessage: `[SAFETY CHECK FAILED] ${validation.error}`,
+                latencyMs: 0,
+                isSimulated: postMode === "DEMO",
+              },
+            });
+            await prisma.postVariant.update({
+              where: { id: variant.id },
+              data: {
+                status: "FAILED",
+                errorMessage: validation.error,
+              },
+            });
+            continue;
+          }
 
           const result = await publishToPlatform({
             platform: variant.platform,
@@ -208,6 +321,7 @@ export async function POST(request: Request) {
             hashtags: variant.hashtags || undefined,
             mediaUrls,
             account,
+            mode: postMode as "DEMO" | "LIVE",
           });
 
           if (result.isSimulated) anySimulated = true;
@@ -287,7 +401,7 @@ export async function POST(request: Request) {
         action: action === "PUBLISH_NOW" ? "POST_PUBLISHED" : "POST_CREATED",
         objectType: "Post",
         objectId: post.id,
-        description: `Created post "${post.title}" [Status: ${finalStatus}]`,
+        description: `Created post "${post.title}" [Status: ${finalStatus}] [Mode: ${postMode}]`,
       },
     });
 
