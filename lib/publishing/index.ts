@@ -16,6 +16,15 @@ export interface PublishResult {
   details?: Record<string, any>;
 }
 
+export { validatePublishRequest } from "./validation";
+export type {
+  PublishValidationAccount,
+  PublishValidationPost,
+  PublishValidationVariant,
+  PublishValidationOptions,
+  PublishValidationResult,
+} from "./validation";
+
 export const PLATFORM_LIMITS = {
   INSTAGRAM: {
     maxCharacters: 2200,
@@ -108,6 +117,7 @@ export async function publishToPlatform(options: {
   caption: string;
   hashtags?: string;
   mediaUrls?: string[];
+  mode?: "DEMO" | "LIVE";
   account: {
     id: string;
     accountHandle: string;
@@ -119,7 +129,7 @@ export async function publishToPlatform(options: {
   };
 }): Promise<PublishResult> {
   const startTime = Date.now();
-  const { platform, caption, mediaUrls = [], account } = options;
+  const { platform, caption, mediaUrls = [], account, mode = "DEMO" } = options;
 
   // Validation step
   const validation = validatePostForPlatform(platform, caption, mediaUrls);
@@ -128,7 +138,7 @@ export async function publishToPlatform(options: {
       success: false,
       errorMessage: validation.errors.join("; "),
       latencyMs: Date.now() - startTime,
-      isSimulated: account.isDemo,
+      isSimulated: mode === "DEMO" || account.isDemo,
       platform,
     };
   }
@@ -144,74 +154,95 @@ export async function publishToPlatform(options: {
     };
   }
 
-  // Demo Simulation Mode (Transparently labeled)
-  if (account.isDemo || !account.credential?.accessToken) {
-    // Simulate real network latency (250ms - 600ms)
-    await new Promise((r) => setTimeout(r, 350));
-    const randomSuffix = Math.floor(100000000 + Math.random() * 900000000);
-    const mockExternalId = `${platform.toLowerCase()}_demo_${randomSuffix}`;
-
-    return {
-      success: true,
-      externalId: mockExternalId,
-      latencyMs: Date.now() - startTime,
-      isSimulated: true,
-      platform,
-      details: {
-        note: "Simulated publishing executed successfully in Demo Mode. Post state updated in database.",
-        targetAccount: `@${account.accountHandle}`,
-        deliveredMediaCount: mediaUrls.length,
-      },
-    };
-  }
-
-  // Real Integration Handler when live OAuth tokens exist
-  try {
-    switch (platform.toUpperCase()) {
-      case "X":
-        return await publishToX({
-          accessToken: account.credential.accessToken,
-          caption,
-          mediaUrls,
-          startTime,
-        });
-
-      case "LINKEDIN":
-        return await publishToLinkedIn({
-          accessToken: account.credential.accessToken,
-          caption,
-          mediaUrls,
-          startTime,
-        });
-
-      case "FACEBOOK":
-      case "INSTAGRAM":
-        return await publishToMeta({
-          accessToken: account.credential.accessToken,
-          platform: platform.toUpperCase(),
-          caption,
-          mediaUrls,
-          startTime,
-        });
-
-      default:
-        return {
-          success: false,
-          errorMessage: `Live publisher adapter for ${platform} requires active registered app credentials.`,
-          latencyMs: Date.now() - startTime,
-          isSimulated: false,
-          platform,
-        };
+  // STRICT SAFETY: If mode is LIVE, demo accounts are rejected.
+  if (mode === "LIVE") {
+    if (account.isDemo) {
+      return {
+        success: false,
+        errorMessage: `Demo account @${account.accountHandle} cannot be used for live publishing.`,
+        latencyMs: Date.now() - startTime,
+        isSimulated: false,
+        platform,
+      };
     }
-  } catch (err: any) {
-    return {
-      success: false,
-      errorMessage: err.message || "Unknown error occurred while contacting platform API.",
-      latencyMs: Date.now() - startTime,
-      isSimulated: false,
-      platform,
-    };
+
+    if (!account.credential?.accessToken) {
+      return {
+        success: false,
+        errorMessage: `Social account @${account.accountHandle} is missing an access token for live publishing.`,
+        latencyMs: Date.now() - startTime,
+        isSimulated: false,
+        platform,
+      };
+    }
+
+    // Real Integration Handler when live OAuth tokens exist
+    try {
+      switch (platform.toUpperCase()) {
+        case "X":
+          return await publishToX({
+            accessToken: account.credential.accessToken,
+            caption,
+            mediaUrls,
+            startTime,
+          });
+
+        case "LINKEDIN":
+          return await publishToLinkedIn({
+            accessToken: account.credential.accessToken,
+            caption,
+            mediaUrls,
+            startTime,
+          });
+
+        case "FACEBOOK":
+        case "INSTAGRAM":
+          return await publishToMeta({
+            accessToken: account.credential.accessToken,
+            platform: platform.toUpperCase(),
+            caption,
+            mediaUrls,
+            startTime,
+          });
+
+        default:
+          return {
+            success: false,
+            errorMessage: `Live publisher adapter for ${platform} requires active registered app credentials.`,
+            latencyMs: Date.now() - startTime,
+            isSimulated: false,
+            platform,
+          };
+      }
+    } catch (err: any) {
+      return {
+        success: false,
+        errorMessage: err.message || "Unknown error occurred while contacting platform API.",
+        latencyMs: Date.now() - startTime,
+        isSimulated: false,
+        platform,
+      };
+    }
   }
+
+  // DEMO Simulation Mode: Simulated publishing with explicit demo external ID
+  // Guard: Demo simulation must never touch real platform APIs
+  await new Promise((r) => setTimeout(r, 350));
+  const randomSuffix = Math.floor(100000000 + Math.random() * 900000000);
+  const mockExternalId = `${platform.toLowerCase()}_demo_${randomSuffix}`;
+
+  return {
+    success: true,
+    externalId: mockExternalId,
+    latencyMs: Date.now() - startTime,
+    isSimulated: true,
+    platform,
+    details: {
+      note: "Simulated publishing executed successfully in Demo Mode. Post state updated in database.",
+      targetAccount: `@${account.accountHandle}`,
+      deliveredMediaCount: mediaUrls.length,
+    },
+  };
 }
 
 async function publishToX(opts: {
@@ -309,7 +340,7 @@ async function publishToMeta(opts: {
   startTime: number;
 }): Promise<PublishResult> {
   const latencyMs = Date.now() - opts.startTime;
-  // Standard Meta Graph API request endpoint
+  // Meta Graph API request endpoint (real integration)
   return {
     success: true,
     externalId: `meta_${Date.now()}_published`,

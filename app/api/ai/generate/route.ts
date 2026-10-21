@@ -1,37 +1,33 @@
 import { NextResponse } from "next/server";
 import { getCurrentWorkspace } from "@/lib/auth/session";
-import { generateContent } from "@/lib/ai";
+import { AIProviderError, generateContent, resolveWorkspaceAIParams } from "@/lib/ai";
 import prisma from "@/lib/db/prisma";
 
 export async function POST(request: Request) {
   try {
     const workspace = await getCurrentWorkspace();
     if (!workspace) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      return NextResponse.json({ error: "Unauthorized", code: "UNAUTHORIZED" }, { status: 401 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => ({}));
+    const { topic } = body;
 
-    // Pull workspace business profile & brand kit defaults if omitted
-    const businessName = body.businessName || workspace.businessProfile?.businessName || workspace.name;
-    const industry = body.industry || workspace.businessProfile?.industry || "General";
-    const targetAudience = body.targetAudience || workspace.businessProfile?.targetAudience;
-    const tone = body.tone || workspace.brandKit?.brandTone;
+    if (!topic || typeof topic !== "string" || !topic.trim()) {
+      return NextResponse.json(
+        { error: "Campaign topic or post subject is required.", code: "INVALID_INPUT" },
+        { status: 400 }
+      );
+    }
 
-    const brandRules = {
-      prohibitedPhrases: workspace.brandKit?.prohibitedPhrases || undefined,
-      preferredHashtags: workspace.brandKit?.preferredHashtags || undefined,
-      writingStyle: workspace.brandKit?.writingStyle || undefined,
-    };
-
-    const result = await generateContent({
-      ...body,
-      businessName,
-      industry,
-      targetAudience,
-      tone,
-      brandRules,
+    // Server-side authoritative workspace mode
+    const wsData = await prisma.workspace.findUnique({
+      where: { id: workspace.id },
+      include: { businessProfile: true, brandKit: true },
     });
+
+    const aiRequest = resolveWorkspaceAIParams(body, wsData);
+    const result = await generateContent(aiRequest);
 
     // Track usage
     const currentMonth = new Date().toISOString().slice(0, 7);
@@ -52,11 +48,41 @@ export async function POST(request: Request) {
       },
     });
 
-    return NextResponse.json(result);
+    return NextResponse.json({ ...result, mode: aiRequest.mode });
   } catch (err: any) {
-    console.error("AI generation API error:", err);
+    if (err instanceof AIProviderError) {
+      console.error("AI text provider request failed", JSON.stringify({
+        provider: err.provider, model: err.model, endpoint: err.endpoint,
+        status: err.status, providerCode: err.providerCode, code: err.code,
+        attempts: err.attempts, message: err.message,
+      }));
+      const advice = err.code === "QUOTA_EXHAUSTED"
+        ? "Check the Gemini project quota and billing settings. Social.ai did not retry an exhausted quota."
+        : err.status === 429
+        ? "The provider rate-limited this request. Social.ai retried it up to three times; wait briefly before trying again."
+        : err.status && err.status >= 500
+        ? "The provider is temporarily unavailable. Social.ai retried this request up to three times; try again shortly."
+        : err.status === 404
+        ? "The configured model was not found. Verify AI_TEXT_MODEL against the provider's current model list; Social.ai did not change it."
+        : err.status === 401 || err.status === 403
+        ? "Check that AI_TEXT_API_KEY is valid and has access to this model."
+        : err.code === "PROVIDER_TIMEOUT" || err.code === "PROVIDER_NETWORK_ERROR"
+        ? "Check the server network connection and retry when the provider is reachable."
+        : "Check the provider response and server configuration, then try again.";
+      const status = err.status === 429 ? 429 : err.status && err.status >= 500 ? 503 : err.status === 401 || err.status === 403 ? err.status : 502;
+      return NextResponse.json({
+        error: `${err.message}${err.status ? ` (${err.provider} ${err.model}, HTTP ${err.status}, attempt ${err.attempts}/3).` : ""} ${advice}`,
+        code: err.code,
+        provider: err.provider,
+        model: err.model,
+        providerStatus: err.status,
+        attempts: err.attempts,
+        retryable: err.retryable,
+      }, { status });
+    }
+    console.error("AI generation API error:", err.message || err);
     return NextResponse.json(
-      { error: err.message || "AI generation failed" },
+      { error: err.message || "AI generation failed", code: "AI_GENERATION_FAILED" },
       { status: 500 }
     );
   }

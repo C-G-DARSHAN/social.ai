@@ -29,6 +29,7 @@ export async function GET(request: Request) {
         { filename: { contains: search } },
         { originalName: { contains: search } },
         { tags: { contains: search } },
+        { generationPrompt: { contains: search } },
       ];
     }
 

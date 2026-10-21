@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { useDemoMode } from "@/components/demo-mode-context";
 import {
   Layers,
   PlusCircle,
@@ -20,11 +21,18 @@ import {
 } from "lucide-react";
 
 export default function PostsManagementPage() {
+  const { isDemoMode } = useDemoMode();
   const [posts, setPosts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [platformFilter, setPlatformFilter] = useState("ALL");
+  const [publishConfirm, setPublishConfirm] = useState<{
+    postId: string;
+    platforms: string[];
+    captionPreview: string;
+    accountHandles: string[];
+  } | null>(null);
 
   useEffect(() => {
     fetchPosts();
@@ -134,13 +142,16 @@ export default function PostsManagementPage() {
           </p>
         </div>
 
-        <Link
-          href="/dashboard/posts/new"
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 transition-all shadow-md shadow-primary/20"
-        >
-          <PlusCircle className="w-4 h-4" />
-          Create New Post
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link href="/dashboard/ai-studio/video-script" className="inline-flex items-center gap-2 rounded-xl border border-border px-4 py-2 text-xs font-semibold hover:bg-muted">Video Script Drafts</Link>
+          <Link
+            href="/dashboard/posts/new"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 transition-all shadow-md shadow-primary/20"
+          >
+            <PlusCircle className="w-4 h-4" />
+            Create New Post
+          </Link>
+        </div>
       </div>
 
       {/* Tabs and Filters Strip */}
